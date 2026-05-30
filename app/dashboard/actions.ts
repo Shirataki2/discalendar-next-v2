@@ -530,7 +530,7 @@ export async function refreshGuilds(): Promise<RefreshGuildsResult> {
     };
   }
 
-  const providerToken = await getValidDiscordToken(supabase);
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   if (!providerToken) {
     return {

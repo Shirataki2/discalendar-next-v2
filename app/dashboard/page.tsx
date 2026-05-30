@@ -163,7 +163,7 @@ export default async function DashboardPage() {
   }
 
   // Discord アクセストークンを取得（永続化済みトークンを使い、必要なら自動リフレッシュ）
-  const providerToken = await getValidDiscordToken(supabase);
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   // ユーザー情報を整形
   const dashboardUser = buildDashboardUser(user);

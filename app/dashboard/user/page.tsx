@@ -91,7 +91,7 @@ export default async function UserProfilePage() {
   const dashboardUser = buildDashboardUser(user);
 
   // Discord アクセストークンを取得してギルド一覧を取得（必要なら自動リフレッシュ）
-  const providerToken = await getValidDiscordToken(supabase);
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   const { guilds: guildsWithPermissions, error: guildError } =
     await fetchGuilds(user.id, providerToken);

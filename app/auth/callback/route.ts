@@ -91,8 +91,12 @@ export async function GET(request: Request): Promise<NextResponse> {
   // Supabase はセッション更新時に provider_token を破棄するため、
   // ログイン直後のここで refresh_token とともに保存しておく。
   const session = exchangeData?.session;
-  if (session?.provider_token && session.provider_refresh_token) {
-    await storeDiscordTokens(supabase, {
+  if (
+    session?.user?.id &&
+    session.provider_token &&
+    session.provider_refresh_token
+  ) {
+    await storeDiscordTokens(session.user.id, {
       accessToken: session.provider_token,
       refreshToken: session.provider_refresh_token,
     });

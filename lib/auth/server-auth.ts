@@ -90,7 +90,7 @@ export async function resolveServerAuth(
     };
   }
 
-  const providerToken = await getValidDiscordToken(supabase);
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   if (!providerToken) {
     return {

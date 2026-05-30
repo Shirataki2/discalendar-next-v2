@@ -41,7 +41,7 @@ export default async function GuildSettingsPage({
   }
 
   // Discord アクセストークンを取得（必要なら自動リフレッシュ）
-  const providerToken = await getValidDiscordToken(supabase);
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   // ギルド一覧を取得
   const { guilds } = await fetchGuilds(user.id, providerToken);

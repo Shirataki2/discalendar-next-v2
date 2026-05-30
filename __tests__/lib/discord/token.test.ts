@@ -4,6 +4,7 @@
  * - 永続化済みトークンの利用
  * - 有効期限が近い場合の自動リフレッシュ
  * - リフレッシュ失敗時・未保存時のセッションフォールバック
+ * - service-role クライアント未設定時の挙動
  * - DISCORD_CLIENT_SECRET 未設定時の挙動
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,12 +13,25 @@ vi.mock("@sentry/nextjs", () => ({
   captureException: vi.fn(),
 }));
 
+// service-role 管理クライアントのモック（from().select().eq().maybeSingle() / from().upsert()）
+const mockMaybeSingle = vi.fn();
+const mockUpsert = vi.fn(() => Promise.resolve({ error: null }));
+const mockEq = vi.fn(() => ({ maybeSingle: mockMaybeSingle }));
+const mockSelect = vi.fn(() => ({ eq: mockEq }));
+const mockFrom = vi.fn(() => ({ select: mockSelect, upsert: mockUpsert }));
+let mockAdminClient: { from: typeof mockFrom } | null = { from: mockFrom };
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => mockAdminClient,
+}));
+
 import { getValidDiscordToken, storeDiscordTokens } from "@/lib/discord/token";
 
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
+const USER_ID = "user-1";
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 type TokenRow = {
   access_token: string;
@@ -30,33 +44,15 @@ type SessionShape = {
   provider_refresh_token?: string | null;
 } | null;
 
-/** RPC の呼び出しを関数名でディスパッチする mock Supabase クライアントを生成する */
-function createMockSupabase(opts: {
-  persistedRow?: TokenRow | null;
-  rpcError?: { message: string } | null;
-  session?: SessionShape;
-}) {
-  const rpc = vi.fn((fnName: string) => {
-    if (fnName === "get_discord_tokens") {
-      if (opts.rpcError) {
-        return Promise.resolve({ data: null, error: opts.rpcError });
-      }
-      const rows = opts.persistedRow ? [opts.persistedRow] : [];
-      return Promise.resolve({ data: rows, error: null });
-    }
-    // upsert_discord_tokens
-    return Promise.resolve({ data: null, error: null });
-  });
+/** persisted トークン取得結果をセットする */
+function setPersistedToken(row: TokenRow | null, error: unknown = null) {
+  mockMaybeSingle.mockResolvedValue({ data: row, error });
+}
 
-  const getSession = vi.fn(() =>
-    Promise.resolve({ data: { session: opts.session ?? null } })
-  );
-
-  return {
-    client: { rpc, auth: { getSession } } as never,
-    rpc,
-    getSession,
-  };
+/** auth.getSession のみを持つ mock Supabase クライアントを生成する */
+function createMockSupabase(session: SessionShape) {
+  const getSession = vi.fn(() => Promise.resolve({ data: { session } }));
+  return { auth: { getSession } } as never;
 }
 
 function isoFromNow(offsetMs: number): string {
@@ -68,6 +64,7 @@ describe("getValidDiscordToken", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAdminClient = { from: mockFrom };
     process.env = {
       ...originalEnv,
       DISCORD_CLIENT_ID: "client-id",
@@ -80,30 +77,26 @@ describe("getValidDiscordToken", () => {
   });
 
   it("永続化済みトークンの有効期限に余裕があればそのまま返す", async () => {
-    const { client, rpc } = createMockSupabase({
-      persistedRow: {
-        access_token: "stored-access",
-        refresh_token: "stored-refresh",
-        expires_at: isoFromNow(HOUR_MS),
-      },
+    setPersistedToken({
+      access_token: "stored-access",
+      refresh_token: "stored-refresh",
+      expires_at: isoFromNow(DAY_MS),
     });
+    const supabase = createMockSupabase(null);
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     expect(token).toBe("stored-access");
-    // リフレッシュ（fetch）も upsert も行われない
     expect(mockFetch).not.toHaveBeenCalled();
-    expect(rpc).toHaveBeenCalledTimes(1);
-    expect(rpc).toHaveBeenCalledWith("get_discord_tokens");
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(mockEq).toHaveBeenCalledWith("user_id", USER_ID);
   });
 
   it("有効期限が近い場合は refresh_token で再発行し保存する", async () => {
-    const { client, rpc } = createMockSupabase({
-      persistedRow: {
-        access_token: "old-access",
-        refresh_token: "old-refresh",
-        expires_at: isoFromNow(-HOUR_MS), // 期限切れ
-      },
+    setPersistedToken({
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      expires_at: isoFromNow(-HOUR_MS), // 期限切れ
     });
     mockFetch.mockResolvedValueOnce({
       ok: true,
@@ -114,132 +107,146 @@ describe("getValidDiscordToken", () => {
           expires_in: 604_800,
         }),
     });
+    const supabase = createMockSupabase(null);
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     expect(token).toBe("new-access");
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    // 新しいトークンが upsert される
-    expect(rpc).toHaveBeenCalledWith(
-      "upsert_discord_tokens",
+    expect(mockUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        p_access_token: "new-access",
-        p_refresh_token: "new-refresh",
-      })
+        user_id: USER_ID,
+        access_token: "new-access",
+        refresh_token: "new-refresh",
+      }),
+      expect.objectContaining({ onConflict: "user_id" })
     );
   });
 
   it("リフレッシュ失敗時はセッションの provider_token にフォールバックする", async () => {
-    const { client } = createMockSupabase({
-      persistedRow: {
-        access_token: "old-access",
-        refresh_token: "old-refresh",
-        expires_at: isoFromNow(-HOUR_MS),
-      },
-      session: {
-        provider_token: "session-access",
-        provider_refresh_token: "session-refresh",
-      },
+    setPersistedToken({
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      expires_at: isoFromNow(-HOUR_MS),
     });
     // Discord が refresh_token を拒否（失効）
     mockFetch.mockResolvedValueOnce({ ok: false, status: 400 });
+    const supabase = createMockSupabase({
+      provider_token: "session-access",
+      provider_refresh_token: "session-refresh",
+    });
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     expect(token).toBe("session-access");
   });
 
   it("永続化トークンが無ければセッションにフォールバックし、保存する", async () => {
-    const { client, rpc } = createMockSupabase({
-      persistedRow: null,
-      session: {
-        provider_token: "session-access",
-        provider_refresh_token: "session-refresh",
-      },
+    setPersistedToken(null);
+    const supabase = createMockSupabase({
+      provider_token: "session-access",
+      provider_refresh_token: "session-refresh",
     });
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     expect(token).toBe("session-access");
-    // 次回以降のために永続化する
-    expect(rpc).toHaveBeenCalledWith(
-      "upsert_discord_tokens",
+    expect(mockUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        p_access_token: "session-access",
-        p_refresh_token: "session-refresh",
-      })
+        user_id: USER_ID,
+        access_token: "session-access",
+        refresh_token: "session-refresh",
+      }),
+      expect.objectContaining({ onConflict: "user_id" })
     );
   });
 
-  it("RPC が未適用（エラー）でもセッションにフォールバックする", async () => {
-    const { client } = createMockSupabase({
-      rpcError: { message: "function get_discord_tokens does not exist" },
-      session: {
-        provider_token: "session-access",
-        provider_refresh_token: "session-refresh",
-      },
+  it("service-role クライアント未設定でもセッションにフォールバックする", async () => {
+    mockAdminClient = null;
+    const supabase = createMockSupabase({
+      provider_token: "session-access",
+      provider_refresh_token: "session-refresh",
     });
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     expect(token).toBe("session-access");
   });
 
   it("永続化トークンもセッションも無ければ null を返す", async () => {
-    const { client } = createMockSupabase({
-      persistedRow: null,
-      session: null,
-    });
+    setPersistedToken(null);
+    const supabase = createMockSupabase(null);
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     expect(token).toBeNull();
   });
 
   it("DISCORD_CLIENT_SECRET 未設定時はリフレッシュせずフォールバックする", async () => {
     process.env.DISCORD_CLIENT_SECRET = "";
-    const { client } = createMockSupabase({
-      persistedRow: {
-        access_token: "old-access",
-        refresh_token: "old-refresh",
-        expires_at: isoFromNow(-HOUR_MS),
-      },
-      session: null,
+    setPersistedToken({
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      expires_at: isoFromNow(-HOUR_MS),
     });
+    const supabase = createMockSupabase(null);
 
-    const token = await getValidDiscordToken(client);
+    const token = await getValidDiscordToken(supabase, USER_ID);
 
     // リフレッシュ不可（secret 無し）かつフォールバック先も無いため null
     expect(token).toBeNull();
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it("Discord のレスポンス形状が不正な場合はリフレッシュ失敗扱いにする", async () => {
+    setPersistedToken({
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      expires_at: isoFromNow(-HOUR_MS),
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ access_token: "only-access" }), // 欠損
+    });
+    const supabase = createMockSupabase(null);
+
+    const token = await getValidDiscordToken(supabase, USER_ID);
+
+    expect(token).toBeNull();
+  });
 });
 
 describe("storeDiscordTokens", () => {
-  it("upsert_discord_tokens RPC を正しい引数で呼ぶ", async () => {
-    const { client, rpc } = createMockSupabase({});
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAdminClient = { from: mockFrom };
+  });
 
-    await storeDiscordTokens(client, {
+  it("user_discord_tokens に正しいペイロードで upsert する", async () => {
+    await storeDiscordTokens(USER_ID, {
       accessToken: "a",
       refreshToken: "r",
       expiresInSeconds: 100,
     });
 
-    expect(rpc).toHaveBeenCalledWith(
-      "upsert_discord_tokens",
+    expect(mockFrom).toHaveBeenCalledWith("user_discord_tokens");
+    expect(mockUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        p_access_token: "a",
-        p_refresh_token: "r",
-        p_expires_at: expect.any(String),
-      })
+        user_id: USER_ID,
+        access_token: "a",
+        refresh_token: "r",
+        expires_at: expect.any(String),
+      }),
+      expect.objectContaining({ onConflict: "user_id" })
     );
   });
 
-  it("RPC が無い（rpc 未定義）クライアントでも例外を投げない", async () => {
-    const brokenClient = {} as never;
+  it("管理クライアントが無い場合は何もせず例外を投げない", async () => {
+    mockAdminClient = null;
 
     await expect(
-      storeDiscordTokens(brokenClient, { accessToken: "a", refreshToken: "r" })
+      storeDiscordTokens(USER_ID, { accessToken: "a", refreshToken: "r" })
     ).resolves.toBeUndefined();
+    expect(mockUpsert).not.toHaveBeenCalled();
   });
 });

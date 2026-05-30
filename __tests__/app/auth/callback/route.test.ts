@@ -182,6 +182,7 @@ describe("Task 9: OAuth Callback Route Security & Logging", () => {
         data: {
           session: {
             access_token: "test_token",
+            user: { id: "user-1" },
             provider_token: "discord-access",
             provider_refresh_token: "discord-refresh",
           },
@@ -197,7 +198,7 @@ describe("Task 9: OAuth Callback Route Security & Logging", () => {
       await GET(request);
 
       expect(mockStoreDiscordTokens).toHaveBeenCalledWith(
-        expect.anything(),
+        "user-1",
         expect.objectContaining({
           accessToken: "discord-access",
           refreshToken: "discord-refresh",
