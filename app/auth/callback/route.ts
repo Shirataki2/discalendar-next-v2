@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { type AuthError, logAuthError } from "@/lib/auth/types";
+import { storeDiscordTokens } from "@/lib/discord/token";
 import { createClient } from "@/lib/supabase/server";
 
 /**
@@ -69,7 +70,7 @@ export async function GET(request: Request): Promise<NextResponse> {
 
   // 要件3.1: 認可コードをセッショントークンに交換
   const supabase = await createClient();
-  const { error: exchangeError } =
+  const { data: exchangeData, error: exchangeError } =
     await supabase.auth.exchangeCodeForSession(code);
 
   // 要件3.3: トークン交換に失敗した場合
@@ -83,6 +84,17 @@ export async function GET(request: Request): Promise<NextResponse> {
 
     return NextResponse.redirect(`${baseUrl}/auth/login?error=auth_failed`, {
       status: 307,
+    });
+  }
+
+  // Discord provider トークンを永続化する。
+  // Supabase はセッション更新時に provider_token を破棄するため、
+  // ログイン直後のここで refresh_token とともに保存しておく。
+  const session = exchangeData?.session;
+  if (session?.provider_token && session.provider_refresh_token) {
+    await storeDiscordTokens(supabase, {
+      accessToken: session.provider_token,
+      refreshToken: session.provider_refresh_token,
     });
   }
 

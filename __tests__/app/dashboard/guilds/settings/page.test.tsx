@@ -30,6 +30,13 @@ vi.mock("@/lib/guilds/fetch-guilds", () => ({
   fetchGuilds: (...args: unknown[]) => mockFetchGuilds(...args),
 }));
 
+// Mock Discord トークン解決（永続化トークン/自動リフレッシュ）
+const mockGetValidDiscordToken = vi.fn(() => Promise.resolve("provider-token"));
+vi.mock("@/lib/discord/token", () => ({
+  getValidDiscordToken: (...args: unknown[]) =>
+    mockGetValidDiscordToken(...args),
+}));
+
 // Mock GuildConfigService
 const mockGetGuildConfig = vi.fn();
 vi.mock("@/lib/guilds/guild-config-service", () => ({

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { UserGuildList } from "@/components/user/user-guild-list";
 import { UserProfileCard } from "@/components/user/user-profile-card";
+import { getValidDiscordToken } from "@/lib/discord/token";
 import { getGuildListErrorMessage } from "@/lib/guilds/error-messages";
 import { fetchGuilds } from "@/lib/guilds/fetch-guilds";
 import type { Guild, GuildListError } from "@/lib/guilds/types";
@@ -89,11 +90,8 @@ export default async function UserProfilePage() {
 
   const dashboardUser = buildDashboardUser(user);
 
-  // セッションからprovider_tokenを取得してギルド一覧を取得
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const providerToken = session?.provider_token;
+  // Discord アクセストークンを取得してギルド一覧を取得（必要なら自動リフレッシュ）
+  const providerToken = await getValidDiscordToken(supabase);
 
   const { guilds: guildsWithPermissions, error: guildError } =
     await fetchGuilds(user.id, providerToken);

@@ -12,6 +12,7 @@ import {
   type DiscordPermissions,
   parsePermissions,
 } from "@/lib/discord/permissions";
+import { getValidDiscordToken } from "@/lib/discord/token";
 import { getCachedGuilds } from "@/lib/guilds/cache";
 import { createUserGuildsService } from "@/lib/guilds/user-guilds-service";
 import { createClient } from "@/lib/supabase/server";
@@ -89,11 +90,9 @@ export async function resolveServerAuth(
     };
   }
 
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const providerToken = await getValidDiscordToken(supabase);
 
-  if (!session?.provider_token) {
+  if (!providerToken) {
     return {
       success: false,
       error: {
@@ -104,7 +103,7 @@ export async function resolveServerAuth(
     };
   }
 
-  const discordResult = await getUserGuilds(session.provider_token);
+  const discordResult = await getUserGuilds(providerToken);
   if (!discordResult.success) {
     return {
       success: false,

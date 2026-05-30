@@ -3,6 +3,7 @@ import { type ReactNode, Suspense } from "react";
 import { UpcomingEventsSection } from "@/components/calendar/upcoming-events-section";
 import { UpcomingEventsSkeleton } from "@/components/calendar/upcoming-events-skeleton";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
+import { getValidDiscordToken } from "@/lib/discord/token";
 import { fetchGuilds } from "@/lib/guilds/fetch-guilds";
 import type {
   Guild,
@@ -161,11 +162,8 @@ export default async function DashboardPage() {
     redirect("/auth/login");
   }
 
-  // セッションからprovider_tokenを取得
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const providerToken = session?.provider_token;
+  // Discord アクセストークンを取得（永続化済みトークンを使い、必要なら自動リフレッシュ）
+  const providerToken = await getValidDiscordToken(supabase);
 
   // ユーザー情報を整形
   const dashboardUser = buildDashboardUser(user);

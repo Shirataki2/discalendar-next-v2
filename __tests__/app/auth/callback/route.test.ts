@@ -23,6 +23,12 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: () => mockCreateClient(),
 }));
 
+// Mock Discord トークン永続化
+const mockStoreDiscordTokens = vi.fn();
+vi.mock("@/lib/discord/token", () => ({
+  storeDiscordTokens: (...args: unknown[]) => mockStoreDiscordTokens(...args),
+}));
+
 // Store original console.error
 const originalConsoleError = console.error;
 
@@ -168,6 +174,52 @@ describe("Task 9: OAuth Callback Route Security & Logging", () => {
 
       expect(response.status).toBe(307);
       expect(response.headers.get("location")).toContain("/settings");
+    });
+
+    it("should persist Discord provider tokens when present in session", async () => {
+      mockExchangeCodeForSession.mockResolvedValue({
+        error: null,
+        data: {
+          session: {
+            access_token: "test_token",
+            provider_token: "discord-access",
+            provider_refresh_token: "discord-refresh",
+          },
+        },
+      });
+
+      vi.resetModules();
+      const { GET } = await import("@/app/auth/callback/route");
+
+      const request = new Request(
+        "http://localhost:3000/auth/callback?code=valid_code"
+      );
+      await GET(request);
+
+      expect(mockStoreDiscordTokens).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          accessToken: "discord-access",
+          refreshToken: "discord-refresh",
+        })
+      );
+    });
+
+    it("should not persist tokens when provider tokens are absent", async () => {
+      mockExchangeCodeForSession.mockResolvedValue({
+        error: null,
+        data: { session: { access_token: "test_token" } },
+      });
+
+      vi.resetModules();
+      const { GET } = await import("@/app/auth/callback/route");
+
+      const request = new Request(
+        "http://localhost:3000/auth/callback?code=valid_code"
+      );
+      await GET(request);
+
+      expect(mockStoreDiscordTokens).not.toHaveBeenCalled();
     });
   });
 
