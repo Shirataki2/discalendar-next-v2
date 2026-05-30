@@ -4,6 +4,7 @@ import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { GuildSettingsForm } from "@/components/guilds/guild-settings-form";
 import { createPublicCalendarService } from "@/lib/calendar/public-calendar-service";
 import { canManageGuild } from "@/lib/discord/permissions";
+import { getValidDiscordToken } from "@/lib/discord/token";
 import { createEventSettingsService } from "@/lib/guilds/event-settings-service";
 import { fetchGuilds } from "@/lib/guilds/fetch-guilds";
 import { createGuildConfigService } from "@/lib/guilds/guild-config-service";
@@ -39,11 +40,8 @@ export default async function GuildSettingsPage({
     redirect("/auth/login");
   }
 
-  // セッションからprovider_tokenを取得
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const providerToken = session?.provider_token;
+  // Discord アクセストークンを取得（必要なら自動リフレッシュ）
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   // ギルド一覧を取得
   const { guilds } = await fetchGuilds(user.id, providerToken);

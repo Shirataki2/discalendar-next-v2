@@ -54,6 +54,7 @@ import {
   getGuildChannels,
 } from "@/lib/discord/notification-channel-service";
 import { canManageGuild } from "@/lib/discord/permissions";
+import { getValidDiscordToken } from "@/lib/discord/token";
 import { clearCache } from "@/lib/guilds/cache";
 import {
   createEventSettingsService,
@@ -529,10 +530,7 @@ export async function refreshGuilds(): Promise<RefreshGuildsResult> {
     };
   }
 
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const providerToken = session?.provider_token;
+  const providerToken = await getValidDiscordToken(supabase, user.id);
 
   if (!providerToken) {
     return {
